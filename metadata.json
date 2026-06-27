@@ -1,0 +1,6 @@
+{
+  "name": "AI Job Copilot & Mentor",
+  "description": "An interactive full-stack workspace featuring a live AI Mentor to guide you through building your AI Job Copilot, alongside a fully-functional playground to analyze resumes, calculate ATS compatibility, and generate cover letters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

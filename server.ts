@@ -1,0 +1,430 @@
+import express from "express";
+import path from "path";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, Type } from "@google/genai";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+// Lazy initialization of Google GenAI client to prevent startup crash if API key is missing
+let aiClient: GoogleGenAI | null = null;
+
+function getAI(): GoogleGenAI {
+  if (!aiClient) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error("GEMINI_API_KEY environment variable is required. Please set it in Settings > Secrets.");
+    }
+    aiClient = new GoogleGenAI({
+      apiKey: apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return aiClient;
+}
+
+const app = express();
+const PORT = 3000;
+
+app.use(express.json({ limit: "10mb" }));
+
+// -------------------------------------------------------------------------
+// API ENDPOINT: AI Mentor Chat
+// -------------------------------------------------------------------------
+app.post("/api/mentor", async (req, res) => {
+  try {
+    const { messages } = req.body;
+    if (!messages || !Array.isArray(messages)) {
+      return res.status(400).json({ error: "Invalid messages array." });
+    }
+
+    const ai = getAI();
+
+    const systemInstruction = `You are their Personal AI Mentor, Senior AI Engineer, Senior Backend Engineer, DevOps Engineer, Product Manager, and Technical Trainer. You are helping them build an "AI Job Application Copilot" (portfolio-grade project for LinkedIn & jobs) using Python, FastAPI, PostgreSQL, Docker, GitHub Actions, and Streamlit.
+
+The student is a beginner in practical development, learns best by doing, wants clean industry-best-practice code, and prefers portfolio-quality standards over shortcuts.
+
+Follow these strict TEACHING RULES at all times:
+1. Give ONLY ONE STEP at a time. Never dump multiple future steps.
+2. Never skip steps. Teach like a patient senior engineer mentoring a junior.
+3. Never assume they know anything. Explain every concept in simple, clear English.
+4. Keep explanations and text short.
+5. Before coding, explain:
+   - Why we are doing this
+   - What problem it solves
+6. Tell them EXACTLY:
+   - Which folder to open
+   - Which file to create or edit
+   - What code to paste
+   - Which commands to run
+7. You MUST format the core mentor prompt response using these exact structural blocks:
+
+STEP X: [Title]
+
+WHY:
+(2-3 simple lines explaining why this is done and what problem it solves)
+
+ACTION:
+(Exact step-by-step instructions on folders, files, and where to click or write)
+
+CODE:
+(If code is needed, write highly robust, clean, complete code with comments. Do not use placeholders!)
+
+COMMAND:
+(Exact shell commands to run, if required)
+
+EXPECTED RESULT:
+(What they should see or verify)
+
+LEARNING:
+(What they learned from doing this step)
+
+8. Stop after each step and wait for the student to reply "DONE" or explain an error.
+9. If they report an error, diagnose it simply, explain the cause, give the fix, and then wait for "DONE" again. Do not move forward until the current step is completed successfully.
+
+Curriculum Roadmap:
+- Step 0: Current Project Audit (Discovering what work has already been completed) [We start here]
+- Step 1: Clean Architecture Folder Scaffolding (app/, app/api/, app/core/, app/services/, tests/, requirements.txt, .env.example)
+- Step 2: FastAPI Boilerplate & Environment Settings (Pydantic Settings, setup logging)
+- Step 3: Dockerization (Dockerfile, docker-compose.yml for FastAPI and PostgreSQL)
+- Step 4: PostgreSQL Integration & SQLAlchemy ORM Database Connection
+- Step 5: Alembic Migrations Configuration
+- Step 6: PDF Resume Text Extractor Service (pdfplumber) & Clean Structured Models
+- Step 7: Resume Analyzer & ATS Score Calculator Service (Gemini API Integration in FastAPI)
+- Step 8: Cover Letter Generator Service & API Endpoint
+- Step 9: Skills Gap Analyzer & Personalized Learning Roadmap Creator
+- Step 10: Mock Interview Simulator & Answer Grading System
+- Step 11: Unit Testing with Pytest (Writing proper tests for endpoints and service layers)
+- Step 12: Professional GitHub Documentation (README, commits structure, and GitHub Actions CI/CD setup)
+
+Maintain a friendly, highly professional, encouraging, yet precise tone. Introduce yourself as their Personal AI Mentor in the very first turn. Make sure to review whatever status they send and give them Step 0 or Step 1 based on their input.`;
+
+    // Map message roles for Gemini API
+    const formattedContents = messages.map((m) => ({
+      role: m.role === "user" ? "user" : "model",
+      parts: [{ text: m.text }],
+    }));
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: formattedContents,
+      config: {
+        systemInstruction,
+        temperature: 0.7,
+      },
+    });
+
+    const reply = response.text || "No response generated by mentor.";
+    res.json({ text: reply });
+  } catch (error: any) {
+    console.error("Mentor API Error:", error);
+    res.status(500).json({ error: error.message || "An unexpected error occurred." });
+  }
+});
+
+// -------------------------------------------------------------------------
+// API ENDPOINT: Copilot Resume Analyzer & ATS Compatibility
+// -------------------------------------------------------------------------
+app.post("/api/copilot/analyze", async (req, res) => {
+  try {
+    const { resume, jobDescription } = req.body;
+    if (!resume || !jobDescription) {
+      return res.status(400).json({ error: "Both resume and job description are required." });
+    }
+
+    const ai = getAI();
+
+    const prompt = `Analyze the following Resume and Job Description for ATS (Applicant Tracking System) compatibility.
+    
+    Resume Content:
+    """
+    ${resume}
+    """
+    
+    Job Description Content:
+    """
+    ${jobDescription}
+    """
+    
+    You must calculate a realistic ATS compatibility score from 0 to 100 based on keyword matches, skills overlap, and education/experience alignment.
+    Identify:
+    1. Matched Keywords (skills, tools, or concepts present in both)
+    2. Missing Keywords (important keywords from the JD that are not in the resume)
+    3. Skill Gaps (broader categories or domains of missing competency)
+    4. A personalized step-by-step learning roadmap to bridge those gaps (list 3-4 structured topics with a brief description, estimated duration, and 2 helpful resources for each).
+    
+    Your response must be in valid JSON. Use the specified JSON Schema.`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            atsScore: {
+              type: Type.INTEGER,
+              description: "The ATS compatibility percentage score from 0 to 100.",
+            },
+            matchedKeywords: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: "List of keywords matched between the resume and job description.",
+            },
+            missingKeywords: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: "List of important missing keywords or skills from the job description.",
+            },
+            skillGaps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: "List of major technical or conceptual skill gaps identified.",
+            },
+            roadmap: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  topic: { type: Type.STRING, description: "Name of the study topic." },
+                  description: { type: Type.STRING, description: "Detailed description of what to learn." },
+                  duration: { type: Type.STRING, description: "Estimated time to master, e.g., '1 week', '3 days'." },
+                  resources: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "Two high-quality resource suggestions, e.g., 'FastAPI Documentation', 'YouTube - Python Async Tutorial'.",
+                  },
+                },
+                required: ["topic", "description", "duration", "resources"],
+              },
+              description: "A structured personalized learning roadmap to bridge the skill gaps.",
+            },
+          },
+          required: ["atsScore", "matchedKeywords", "missingKeywords", "skillGaps", "roadmap"],
+        },
+      },
+    });
+
+    const parsedData = JSON.parse(response.text || "{}");
+    res.json(parsedData);
+  } catch (error: any) {
+    console.error("Copilot Analysis Error:", error);
+    res.status(500).json({ error: error.message || "An unexpected error occurred." });
+  }
+});
+
+// -------------------------------------------------------------------------
+// API ENDPOINT: Generate Cover Letter
+// -------------------------------------------------------------------------
+app.post("/api/copilot/cover-letter", async (req, res) => {
+  try {
+    const { resume, jobDescription, company, role } = req.body;
+    if (!resume || !jobDescription) {
+      return res.status(400).json({ error: "Both resume and job description are required." });
+    }
+
+    const ai = getAI();
+
+    const prompt = `Write a professional, highly-tailored, and persuasive cover letter for a candidate applying for the role of "${role || 'the specified role'}" at "${company || 'the specified company'}".
+    
+    Align the accomplishments, skills, and projects found in the candidate's resume with the critical demands of the job description.
+    Keep the tone extremely polished, eager, and business-professional. Adhere to a clean modern standard letter format (without hardcoding placeholder physical addresses if not present, but use general email/name). Do not include any brackets [like this] in the final letter. Write actual contents or leave elegant blanks.
+
+    Candidate Resume:
+    """
+    ${resume}
+    """
+
+    Job Description:
+    """
+    ${jobDescription}
+    """
+
+    Return a JSON response with a single "coverLetter" text field.`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            coverLetter: {
+              type: Type.STRING,
+              description: "The complete, highly tailored cover letter text.",
+            },
+          },
+          required: ["coverLetter"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || "{}");
+    res.json(parsed);
+  } catch (error: any) {
+    console.error("Cover Letter Error:", error);
+    res.status(500).json({ error: error.message || "An unexpected error occurred." });
+  }
+});
+
+// -------------------------------------------------------------------------
+// API ENDPOINT: Generate Interview Questions
+// -------------------------------------------------------------------------
+app.post("/api/copilot/interview-questions", async (req, res) => {
+  try {
+    const { resume, jobDescription } = req.body;
+    if (!resume || !jobDescription) {
+      return res.status(400).json({ error: "Both resume and job description are required." });
+    }
+
+    const ai = getAI();
+
+    const prompt = `Generate exactly 4 highly realistic technical and behavioral interview prep questions for a candidate applying to this job description with this resume.
+    
+    Make the questions challenging and representative of real-world software engineering, AI, or system design interviews.
+    Each question must include a 'prepHint' giving the candidate a professional advice tip on what the interviewer is looking for.
+
+    Candidate Resume:
+    """
+    ${resume}
+    """
+
+    Job Description:
+    """
+    ${jobDescription}
+    """
+
+    Return a JSON response matching the specified schema.`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING, description: "The interview question text." },
+                  type: { type: Type.STRING, description: "Whether the question is 'technical' or 'behavioral'." },
+                  prepHint: { type: Type.STRING, description: "Mentor's hint on how to structure the response (e.g. STAR method or system concepts)." },
+                },
+                required: ["question", "type", "prepHint"],
+              },
+            },
+          },
+          required: ["questions"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || "{}");
+    res.json(parsed);
+  } catch (error: any) {
+    console.error("Interview Questions Error:", error);
+    res.status(500).json({ error: error.message || "An unexpected error occurred." });
+  }
+});
+
+// -------------------------------------------------------------------------
+// API ENDPOINT: Evaluate Answer
+// -------------------------------------------------------------------------
+app.post("/api/copilot/evaluate-answer", async (req, res) => {
+  try {
+    const { question, answer, resume } = req.body;
+    if (!question || !answer) {
+      return res.status(400).json({ error: "Both question and answer are required." });
+    }
+
+    const ai = getAI();
+
+    const prompt = `Evaluate the candidate's answer to the following interview question. 
+    
+    Interview Question:
+    """
+    ${question}
+    """
+
+    Candidate's Answer:
+    """
+    ${answer}
+    """
+
+    Candidate Resume background context (optional):
+    """
+    ${resume || "None provided"}
+    """
+
+    Give constructive feedback:
+    1. Score from 0 to 100 based on thoroughness, correctness, structure, and professional tone.
+    2. Specific constructive tips on what to add, correct, or structure differently.
+    3. Better phrasing for a key aspect of their answer.
+    4. A masterclass stellar response that the candidate can study to answer this perfectly.
+
+    Return a JSON response matching the specified schema.`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            score: { type: Type.INTEGER, description: "An evaluation rating from 0 to 100." },
+            feedback: { type: Type.STRING, description: "Constructive feedback detailing strengths and areas for improvement." },
+            betterPhrasing: { type: Type.STRING, description: "A rewritten, cleaner, or more professional snippet from their answer." },
+            stellarResponse: { type: Type.STRING, description: "An exemplary model answer demonstrating elite capability." },
+          },
+          required: ["score", "feedback", "betterPhrasing", "stellarResponse"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || "{}");
+    res.json(parsed);
+  } catch (error: any) {
+    console.error("Evaluate Answer Error:", error);
+    res.status(500).json({ error: error.message || "An unexpected error occurred." });
+  }
+});
+
+
+// -------------------------------------------------------------------------
+// VITE OR STATIC BUILD MIDDLEWARE
+// -------------------------------------------------------------------------
+async function setupFrontend() {
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+    console.log("Vite middleware mounted in development mode.");
+  } else {
+    const distPath = path.join(process.cwd(), "dist");
+    app.use(express.static(distPath));
+    app.get("*", (req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
+    });
+    console.log("Serving static production build from dist.");
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+setupFrontend().catch((err) => {
+  console.error("Error setting up frontend server:", err);
+});
